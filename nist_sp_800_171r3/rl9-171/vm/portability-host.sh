@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
 # A throwaway control host of another distribution, to prove the labs run
-# there (DEFECTS 7.21): the stock cloud image, 14 GiB, 4 vCPU, nested
-# virtualisation, on its own small network so the lab it builds inside has
-# nist-lab's subnet to itself.
+# there (DEFECTS 7.21): the stock cloud image booted by UEFI (7.57), 14 GiB,
+# 4 vCPU, nested virtualisation, on its own small network so the lab it
+# builds inside has nist-lab's subnet to itself.
 #
 #   vm/portability-host.sh build       rocky9|fedora
 #   vm/portability-host.sh destroy     rocky9|fedora
@@ -148,8 +148,13 @@ EOF
   xorriso -as mkisofs -quiet -output "$seed/seed.iso" -volid cidata -joliet -rock "$seed/user-data" "$seed/meta-data"
   upload "$seed/seed.iso" "$name-seed.iso"; rm -rf "$seed"
   say "defining $name: 14 GiB, 4 vCPU, nested"
+  # UEFI, and no TPM (none is needed, and one invites 7.42's firmware hang).
+  # By BIOS the Rocky 9.9 image never reached its kernel on the laptop: GRUB
+  # read the disk through the BIOS for over ten minutes, the serial console
+  # silent and no DHCP request sent (DEFECTS 7.57).
   virt-install --connect "$NIST_LIBVIRT_URI" --name "$name" --memory 14336 --vcpus 4 \
     --cpu host-passthrough --osinfo linux2022 --import --noautoconsole \
+    --boot uefi --tpm none \
     --disk "vol=$POOL/$name.qcow2,bus=virtio" --disk "vol=$POOL/$name-seed.iso,device=cdrom" \
     --network "network=$NET,model=virtio" --graphics none \
     --console pty,target_type=serial >/dev/null

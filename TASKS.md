@@ -373,6 +373,9 @@ what they found is DEFECTS 7.45-7.53 and the end of 7.42. What is left:
       functions; rebuilding the BYO guests after it (`./nist release-run
       byo`) is what clears the comment lines the laptop's
       `~/.ssh/known_hosts` holds for their three addresses, 2 410 of them.
+      It is the first there with 7.56 too: the laptop's guests were added
+      before the inventory held fingerprints, so until they are rebuilt
+      every apply and verify notes their keys as recorded unchecked.
 - [x] **S2 The firmware hang (7.42) on a third host.** Measured, and its
       cause found: qemu 10.2.1's main loop is asleep while a TPM command
       waits for it, and a question to qemu wakes it. `vm/build-vm.sh` asks

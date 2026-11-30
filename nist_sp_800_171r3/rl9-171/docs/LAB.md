@@ -252,13 +252,25 @@ Operator-side state lives outside the repository, in
 | `grub_password`, `luks_passphrase` | What the role is given for 03.10.07 and 03.08.09. |
 | `vault_password` | Unlocks `inventory/hosts.vault.yml`, where the tools read the three secrets above from (TASKS C3). |
 | `pki/` | The lab CA and one certificate per host (`tools/lab-pki.sh`). |
-| `NAME/` | One guest's cloud-init seed, its address, and each `--user` account's password. |
+| `NAME/` | One guest's cloud-init seed, its address, each `--user` account's password, and its SSH host keys, made for each build and removed with the guest (DEFECTS 7.56). |
 
 `vm/byo-lab-init.sh` creates all of it on a new workstation - random
 secrets, the vault, `env.sh` - and only what is missing, so it is safe on a
 lab in use (DEFECTS 7.16). It removes what earlier versions made and the
 container retired: the venv, the collections, `tools.sh` and the askpass
 scripts (TASKS C4).
+
+The guests take the operator's own RSA key, `$NIST_BYO_KEY` (default
+`~/.ssh/id_rsa`); `vm/byo-lab-init.sh` makes none, and `env.sh` does not
+name one. On a host where you have none in `~/.ssh` and it is not yours to
+add to, make one in the lab directory and name it on every BYO command,
+`./nist from-scratch` among them - without it a rebuild stops at its BYO
+release run, "no public key at ~/.ssh/id_rsa.pub":
+
+```bash
+./nist ssh-keygen -t rsa -b 3072 -f ~/.local/share/nist-byo-lab/id_rsa
+NIST_BYO_KEY=~/.local/share/nist-byo-lab/id_rsa ./nist from-scratch --yes
+```
 
 ### Host problems the scripts handle
 

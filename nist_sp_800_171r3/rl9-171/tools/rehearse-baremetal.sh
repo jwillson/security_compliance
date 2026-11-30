@@ -17,7 +17,9 @@
 # operator's path of TASKS C3 - and the host registered as one you brought
 # (--connection byo) in inventory/baremetal.yml. Checks:
 #   1. the ISO builds - its admin password from the vault - and the guest
-#      installs itself from it, unattended
+#      installs itself from it, unattended: the installer seen on its
+#      console, its firmware's first boot watched as vm/build-vm.sh watches
+#      it (DEFECTS 7.42, 7.58)
 #   2. the console's login prompt shows the host key's fingerprint, and SSH
 #      reaches the installed guest with the run's key, its host key the one
 #      of that fingerprint (DEFECTS 7.56), which also registers it
@@ -67,7 +69,7 @@ cleanup() {
   "${V[@]}" vol-delete --pool "$POOL" "$NAME-install.iso" >/dev/null 2>&1
   ./tools/inventory.py remove "$NAME" >/dev/null 2>&1
   rm -f "$VAULT"
-  [[ -n "${ip:-}" ]] && ssh-keygen -R "$ip" -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1
+  [[ -n "${ip:-}" ]] && nist_forget_host "$ip" "$HOME/.ssh/known_hosts"
   if ./tools/lab-residue.sh --orphans > "$OUT/residue.txt" 2>&1; then ok "nothing left behind (tools/lab-residue.sh --orphans)"
   else bad "residue after cleanup: $(grep orphan "$OUT/residue.txt" | head -3 | tr '\n' ' ')"; fi
 }
@@ -105,10 +107,40 @@ timeout 7200 virt-install --connect "$NIST_LIBVIRT_URI" --name "$NAME" --memory 
   --tpm none --disk "pool=$POOL,size=40,format=qcow2,bus=virtio,serial=$SERIALNO" \
   --cdrom "$iso_path" --network "network=$LAB_NET,model=virtio" --graphics none \
   --console pty,target_type=serial --os-variant rocky9 \
-  --noautoconsole --wait -1 > "$OUT/virt-install.log" 2>&1
-vi_rc=$?
-if (( vi_rc == 0 )); then ok "$NAME installed itself from the ISO (virt-install rc 0)"
-else bad "install: rc=$vi_rc"; ./tools/install-log.sh "$OUT/console.log" > "$OUT/install-log.txt" 2>&1; sed 's/^/    /' "$OUT/install-log.txt" | tail -15; fi
+  --noautoconsole --wait -1 > "$OUT/virt-install.log" 2>&1 &
+vi=$!
+# The firmware's first boot (DEFECTS 7.42, 7.58). Under Ubuntu 26.04's qemu
+# 10.2.1 it can stall, printing nothing, until something wakes qemu's main
+# loop, and qemu then crashes a minute in: with a TPM, and on the owner's
+# server with none, reading this SATA CD-ROM. So until the installer shows on
+# the console, libvirt is asked for the guest's block statistics every two
+# seconds, as vm/build-vm.sh asks - read-only, nothing the guest sees - and a
+# firmware that shows no BdsDxe, its boot manager, in two minutes all the same
+# is stopped and the install failed. virt-install takes any stop of the guest
+# for the end of the install, so only anaconda on the console says the
+# installer ran: an rc of 0 alone once passed an install that never started.
+started=$SECONDS woken=0 fw="" inst=""
+while kill -0 "$vi" 2>/dev/null; do
+  sleep 2
+  if grep -aqi anaconda "$OUT/console.log" 2>/dev/null; then inst=$(( SECONDS - started )); break; fi
+  [[ -z "$fw" ]] && grep -aq BdsDxe "$OUT/console.log" 2>/dev/null && fw=$(( SECONDS - started ))
+  if [[ -z "$fw" ]] && (( SECONDS - started > 120 )); then
+    "${V[@]}" destroy "$NAME" >/dev/null 2>&1; break
+  fi
+  "${V[@]}" domstats --block "$NAME" >/dev/null 2>&1 && woken=$(( woken + 1 ))
+done
+if [[ -n "$inst" ]]; then
+  say "the firmware's boot manager at ${fw:-?} s, the installer at $inst s, qemu asked $woken time(s) (DEFECTS 7.42)"
+fi
+wait "$vi"; vi_rc=$?
+installed=0
+if (( vi_rc == 0 )) && [[ -n "$inst" ]]; then ok "$NAME installed itself from the ISO (virt-install rc 0, the installer on its console)"; installed=1
+else
+  if [[ -z "$inst" && -z "$fw" ]]; then bad "install: the firmware showed no boot manager in two minutes, asked $woken time(s); the installer never ran (DEFECTS 7.42)"
+  elif [[ -z "$inst" ]]; then bad "install: the guest stopped and the installer never ran (no anaconda on the console)"
+  else bad "install: rc=$vi_rc"; fi
+  ./tools/install-log.sh "$OUT/console.log" > "$OUT/install-log.txt" 2>&1; sed 's/^/    /' "$OUT/install-log.txt" | tail -15
+fi
 cd_dev=$("${V[@]}" domblklist "$NAME" --details 2>/dev/null | awk '$2=="cdrom" && !f {print $3; f=1}')
 [[ -n "$cd_dev" ]] && "${V[@]}" change-media "$NAME" "$cd_dev" --eject --live --config >/dev/null 2>&1
 "${V[@]}" vol-delete --pool "$POOL" "$NAME-install.iso" >/dev/null 2>&1
@@ -117,6 +149,7 @@ cd_dev=$("${V[@]}" domblklist "$NAME" --details 2>/dev/null | awk '$2=="cdrom" &
 say "2. SSH with the run's key"
 ip=""
 for _ in $(seq 1 60); do
+  (( installed )) || break      # nothing installed, so no address will come
   ip=$("${V[@]}" domifaddr "$NAME" --source lease 2>/dev/null | awk '/ipv4/ && !f {split($4, a, "/"); print a[1]; f=1}')
   [[ -n "$ip" ]] && break; sleep 5
 done

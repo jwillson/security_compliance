@@ -9,7 +9,8 @@
 #                               [--tpm] [--user NAME]...
 #   vm/byo-guest.sh check NAME      read-only: what the guest provides
 #   vm/byo-guest.sh destroy NAME    domain, disks, seed, DHCP pin,
-#                                   inventory entry, known_hosts lines
+#                                   inventory entry, known_hosts lines,
+#                                   host keys
 #
 #   --data-disk GB  a second disk carrying volume group vg_sys with all of it
 #                   free, as an installer sized for data would leave it. The
