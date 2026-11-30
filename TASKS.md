@@ -40,7 +40,10 @@ reboot, apply, dry run at `changed=0`, verify.
 Since then on Rocky 9.9, which the mirror serves now and the lab is on
 (DEFECTS 7.47): both labs built from nothing on a second Ubuntu host,
 2026-11-17, with the same dispositions - 354 checks run, the reference
-hosts 0 failed, the BYO hosts 9, 9 and 2 (DEFECTS 7.45-7.53).
+hosts 0 failed, the BYO hosts 9, 9 and 2 (DEFECTS 7.45-7.53) - and again
+there on 2026-11-30, every host's key now checked against the fingerprint
+its inventory holds, the bare-metal rehearsal 0 failed too (DEFECTS
+7.56-7.58).
 
 Proven by behaviour, not configuration: an idle SSH session closed at the
 ODP limit (`tools/ssh-idle-test.sh`); GRUB demanding its password to edit an
