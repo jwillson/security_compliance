@@ -39,7 +39,8 @@ has been rehearsed against this baseline on a retrofit guest; where the rehearsa
 2. **`--check` first, always.** `./nist apply --check --diff` changes nothing
    and shows exactly what would move.
 3. **`./nist verify` is read-only.** It copies the assessor to the target and
-   runs it. It never remediates, and it never re-records a changed host key.
+   runs it. It never remediates, and it never re-records a changed host key
+   (nor does apply, DEFECTS 7.56).
 4. **A clean assessment is not authorization.** 28 requirements have no host
    control and 31 more carry residual obligations. See
    `/etc/nist-800-171/organizational-requirements.md` on the host.
@@ -84,9 +85,27 @@ for without echo, encrypted with ansible-vault, never exported or typed on a
 command line (TASKS C3):
 
 ```bash
-./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo --key ~/.ssh/id_rsa
+./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo --key ~/.ssh/id_rsa \
+    --host-key SHA256:...
 ./nist vault     # the admin password (sudo and SSH), the GRUB password, the LUKS passphrase
 ```
+
+**The host key** is named by its fingerprint, `--host-key`, read at the
+host's console - not over the network, which is what the fingerprint is
+checked against:
+
+```bash
+ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub     # on the host, at its console
+```
+
+The RSA key's, because it is the one host key the role keeps (03.05.04);
+`inventory add` refuses to go without it. The tools record the host's key only
+when its fingerprint is this one and connect to nothing whose key they could
+not check: before, they took whatever answered at the address first, and the
+first apply sent it the admin password, then the GRUB password and the LUKS
+passphrase (DEFECTS 7.56). A host added before then keeps the key it has, and
+each run notes that it was never checked: read the fingerprint and add it
+again.
 
 **The SSH key** is the one the host already trusts - yours, whatever it is
 called:
@@ -171,10 +190,13 @@ control-plane image).
    USB stick), and boot it in UEFI mode. It installs unattended - wiping the
    disk named and no other; on a machine without that disk it stops - and
    reboots into Rocky 9. Detach the media, and delete the ISO.
-4. Register it and harden it as a host you brought:
+4. Register it and harden it as a host you brought. Its console's login
+   prompt shows the fingerprint `--host-key` takes, `SSH host key (RSA):
+   SHA256:...` (the kickstart puts it there, DEFECTS 7.56):
 
 ```bash
-./nist inventory add HOST --ip ADDRESS --user cuiadmin --connection byo --key ~/.ssh/id_rsa
+./nist inventory add HOST --ip ADDRESS --user cuiadmin --connection byo --key ~/.ssh/id_rsa \
+    --host-key SHA256:...     # as the console's login prompt shows it
 ./nist apply --limit HOST --reboot && ./nist verify --host HOST
 ```
 
@@ -188,10 +210,11 @@ booted from the ISO alone, UEFI, no TPM - and proves it end to end.
 **Reinstalling a machine you already have** is the same procedure: probe it
 while it still runs (its UEFI mode and the system disk's by-id name), back
 up what you need from that disk, build its ISO, boot it. Only the named disk
-is wiped. Then register it again with `./nist inventory add` - which forgets
-the host key recorded for its address, so the reinstalled machine's new key
-is taken on the next connection instead of being refused as a changed
-identity - and apply. The install uses DHCP.
+is wiped. Then register it again with `./nist inventory add` and the new
+fingerprint its console shows - which forgets the host key recorded for its
+address, so the reinstalled machine's new key, checked against that
+fingerprint, is recorded on the next connection instead of being refused as
+a changed identity - and apply. The install uses DHCP.
 
 ### The reference VM
 
@@ -274,7 +297,9 @@ time you hit it.
 |---|---|---|
 | `signature algorithm ssh-ed25519 not in PubkeyAcceptedAlgorithms` | FIPS policy (03.13.11) excludes ed25519 | Use RSA >= 3072 or ECDSA P-256/384. `./nist make secrets` generates RSA-3072. |
 | Key alone no longer authenticates; you are asked for a password | 03.05.03 sets `AuthenticationMethods publickey,password` | Expected. `./nist lab-ssh HOST` answers both factors; see below. |
-| Host key changed after the first apply | 03.13.10 removes the weak DSA/ECDSA host keys | Expected once. `apply.sh` re-records it on success. `verify.sh` never does — an *unexpected* change stays an error. |
+| `no host key is recorded ... and the inventory holds no fingerprint` | The host was added without `--host-key`, or before it existed, and its recorded key is gone (DEFECTS 7.56) | Read its RSA key's fingerprint at its console (`ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub`) and `./nist inventory add` it again with `--host-key`. |
+| `answers with no host key of fingerprint ...` | The key at that address is not the one you named: a reinstalled machine, a typo - or something else answering there | Compare with the console. Reinstalled: add it again with the new fingerprint. Otherwise do not connect. |
+| Host key changed after the first apply (`REMOTE HOST IDENTIFICATION HAS CHANGED`, or keys "of different type") | A host recorded before 7.56 by its ECDSA or ed25519 key, both of which 03.05.04 removes | Add it again with its RSA key's fingerprint. A host added with `--host-key` keeps its RSA key, and nothing re-records a key after apply: an unexpected change stays an error. |
 | `ping` times out | firewalld default zone target is DROP (03.13.06) | Not a fault. The host is reachable on its permitted services. |
 | `last`, `lastlog`, `w` need root | `wtmp`/`btmp`/`lastlog` are audit information under 03.03.08a, mode 0600 | Use `sudo`. |
 

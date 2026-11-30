@@ -18,7 +18,9 @@
 # (--connection byo) in inventory/baremetal.yml. Checks:
 #   1. the ISO builds - its admin password from the vault - and the guest
 #      installs itself from it, unattended
-#   2. SSH reaches the installed guest with the run's key
+#   2. the console's login prompt shows the host key's fingerprint, and SSH
+#      reaches the installed guest with the run's key, its host key the one
+#      of that fingerprint (DEFECTS 7.56), which also registers it
 #   3. tools/probes/hardware.sh on it: UEFI, no TPM, the disk by its id
 #   4. ./apply.sh, every secret from the vault - ansible answering the SSH
 #      password factor itself
@@ -40,6 +42,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT" || exit 2
 . lib/lab-env.sh
+. lib/known-hosts.sh       # nist_console_fingerprint, nist_wait_record_host_key
 keep=0; [[ "${1:-}" == --keep ]] && keep=1
 NAME=${LAB_PREFIX}rl9-bm-01 SERIALNO=NISTBM01 POOL=$LAB_POOL
 export NIST_INVENTORY=inventory/baremetal.yml
@@ -117,15 +120,27 @@ for _ in $(seq 1 60); do
   ip=$("${V[@]}" domifaddr "$NAME" --source lease 2>/dev/null | awk '/ipv4/ && !f {split($4, a, "/"); print a[1]; f=1}')
   [[ -n "$ip" ]] && break; sleep 5
 done
-SSH=(ssh -i "$OUT/id_rsa" -o UserKnownHostsFile="$OUT/known_hosts" -o StrictHostKeyChecking=accept-new
-     -o BatchMode=yes -o ConnectTimeout=5 "cuiadmin@$ip")
-ssh_ok=0
-for _ in $(seq 1 60); do
+# Its host key's fingerprint as an operator reads it - at the console's login
+# prompt, where the kickstart shows it - and only the key of that fingerprint
+# recorded (DEFECTS 7.56); accept-new took whatever answered.
+fp=""
+for _ in $(seq 1 120); do
   [[ -n "$ip" ]] || break
-  "${SSH[@]}" true > /dev/null 2>&1 && { ssh_ok=1; break; }
+  fp=$(nist_console_fingerprint "$OUT/console.log"); [[ -n "$fp" ]] && break
   sleep 5
 done
-(( ssh_ok )) && ok "SSH to $NAME ($ip) as cuiadmin with the run's key" || bad "no SSH to $NAME (${ip:-no address})"
+if [[ -n "$fp" ]]; then ok "the console's login prompt shows the host key's fingerprint, RSA $fp"
+else bad "no host key fingerprint at the console's login prompt (console.log)"; fi
+SSH=(ssh -i "$OUT/id_rsa" -o UserKnownHostsFile="$OUT/known_hosts" -o StrictHostKeyChecking=yes
+     -o BatchMode=yes -o ConnectTimeout=5 "cuiadmin@$ip")
+ssh_ok=0
+if [[ -n "$fp" ]] && nist_wait_record_host_key "$ip" "$OUT/known_hosts" "$fp" 60 2>> "$OUT/summary.txt"; then
+  for _ in $(seq 1 60); do
+    "${SSH[@]}" true > /dev/null 2>&1 && { ssh_ok=1; break; }
+    sleep 5
+  done
+fi
+(( ssh_ok )) && ok "SSH to $NAME ($ip) as cuiadmin with the run's key, its host key the console's" || bad "no SSH to $NAME (${ip:-no address})"
 
 # --- 3. what the machine offers ----------------------------------------------
 say "3. tools/probes/hardware.sh on $NAME"
@@ -144,7 +159,7 @@ say "4. ./apply.sh, every secret from the run's vault"
 applied=0
 if (( ssh_ok )); then
   ssh-keygen -R "$ip" -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1
-  ./tools/inventory.py add "$NAME" --ip "$ip" --user cuiadmin --connection byo --key "$OUT/id_rsa" > /dev/null
+  ./tools/inventory.py add "$NAME" --ip "$ip" --user cuiadmin --connection byo --key "$OUT/id_rsa" --host-key "$fp" > /dev/null
   ./apply.sh --limit "$NAME" > "$OUT/apply.log" 2>&1
   if grep -qE "^$NAME +:.* unreachable=0 +failed=0" "$OUT/apply.log"; then
     applied=1; ok "apply: $(grep -E "^$NAME +:" "$OUT/apply.log" | tr -s ' ')"

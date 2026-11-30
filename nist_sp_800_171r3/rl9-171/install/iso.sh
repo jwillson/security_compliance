@@ -168,9 +168,11 @@ cat <<DONE
 
   1. Attach $out to $name as virtual media (or write it to a USB stick).
   2. Boot it in UEFI mode. It installs unattended - wiping ${disk} - and
-     reboots into Rocky 9; detach the media then.
+     reboots into Rocky 9; detach the media then. Its console's login prompt
+     shows "SSH host key (RSA): SHA256:...": that is --host-key below.
   3. From this workstation:
-       ./nist inventory add $name --ip ADDRESS --user $user --connection byo --key $([[ "$key_given" == agent ]] && echo agent || echo "${key_given%.pub}")
+       ./nist inventory add $name --ip ADDRESS --user $user --connection byo --key $([[ "$key_given" == agent ]] && echo agent || echo "${key_given%.pub}") \\
+           --host-key SHA256:...
        ./nist apply --limit $name --reboot && ./nist verify --host $name
   Then delete $out.
 DONE

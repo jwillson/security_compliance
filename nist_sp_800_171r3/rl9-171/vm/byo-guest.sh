@@ -24,9 +24,16 @@
 #     byoadmin_password         sudo + the SSH second factor after 03.05.03
 #     NAME/USER_password        each --user account's password
 #     NAME/{user-data,meta-data,seed.iso,ip}   this guest's cloud-init seed
-# A build ends by adding the host to inventory/hosts.yml (--connection byo),
-# minting its TLS certificate into $NIST_PKI_DIR when that is set. There is
-# no snapshot to revert to: a clean guest is a rebuilt one (DEFECTS 7.36).
+#     NAME/ssh_host_*_key       its SSH host keys (RSA, ECDSA, ed25519, as
+#                               a stock guest has), made fresh for each build
+#                               and handed to cloud-init (ssh_keys): its RSA
+#                               fingerprint is known before it boots, as an
+#                               operator reads a real host's at its console,
+#                               and only that key is ever recorded (7.56)
+# A build ends by adding the host to inventory/hosts.yml (--connection byo,
+# --host-key that fingerprint), minting its TLS certificate into
+# $NIST_PKI_DIR when that is set. There is no snapshot to revert to: a clean
+# guest is a rebuilt one (DEFECTS 7.36).
 #
 # It runs in the control-plane container, through the host's libvirt socket
 # (TASKS C5): the stock image, each guest's disks and its cloud-init seed are
@@ -46,7 +53,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 # The lab's network and pool, and on a shared hypervisor the prefix its
 # guests carry (sc-byo-rl9-01): lib/lab-env.sh.
 . "$ROOT/lib/lab-env.sh"
-. "$ROOT/lib/known-hosts.sh"          # nist_forget_host
+. "$ROOT/lib/known-hosts.sh"          # nist_wait_record_host_key, nist_forget_host
 LAB="${NIST_BYO_LAB:-$HOME/.local/share/nist-byo-lab}"
 KEY="${NIST_BYO_KEY:-$HOME/.ssh/id_rsa}"
 POOL=$LAB_POOL
@@ -55,8 +62,10 @@ IMAGE_URL="https://dl.rockylinux.org/pub/rocky/9/images/x86_64"
 IMAGE_NAME="Rocky-9-GenericCloud-Base.latest.x86_64.qcow2"
 NET=$LAB_NET
 VIRSH=(virsh -c "$NIST_LIBVIRT_URI")
+# The guest's key is recorded, checked against its fingerprint, before the
+# first connection (wait_ready); accept-new took whatever answered (7.56).
 SSH=(ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=5
-     -o StrictHostKeyChecking=accept-new)
+     -o StrictHostKeyChecking=yes)
 
 die()  { echo "error: $*" >&2; exit 1; }
 say()  { echo "==> $*"; }
@@ -134,6 +143,18 @@ make_seed() {   # out user-data meta-data
 
 randpw() { python3 -c 'import secrets,string;a=string.ascii_letters+string.digits;print("".join(secrets.choice(a) for _ in range(24)))'; }
 
+# DIR: the guest's SSH host keys, fresh for this build - RSA 3072 (what
+# sshd-keygen makes, and the one key the role keeps), ECDSA and ed25519, the
+# types a stock guest has - so its RSA fingerprint is known before it boots.
+make_host_keys() {
+  local dir=$1 t
+  rm -f "$dir"/ssh_host_*_key "$dir"/ssh_host_*_key.pub
+  for t in rsa ecdsa ed25519; do
+    if [[ "$t" == rsa ]]; then ssh-keygen -q -t rsa -b 3072 -N '' -C '' -f "$dir/ssh_host_${t}_key"
+    else ssh-keygen -q -t "$t" -N '' -C '' -f "$dir/ssh_host_${t}_key"; fi
+  done
+}
+
 # ---------------------------------------------------------------------------
 write_seed() {   # NAME DIR DATA_GB USERS...
   local name=$1 dir=$2 data_gb=$3; shift 3
@@ -168,6 +189,17 @@ EOF
     passwd: "$(openssl passwd -6 -stdin < "$pw")"
 EOF
     done
+    # Its host keys, made here (make_host_keys): cloud-init writes these in
+    # place of the ones it would generate, so the key the guest offers is the
+    # one whose fingerprint the inventory holds (DEFECTS 7.56).
+    echo "ssh_deletekeys: true"
+    echo "ssh_keys:"
+    local t
+    for t in rsa ecdsa ed25519; do
+      echo "  ${t}_private: |"
+      sed 's/^/    /' "$dir/ssh_host_${t}_key"
+      echo "  ${t}_public: \"$(cut -d' ' -f1,2 "$dir/ssh_host_${t}_key.pub")\""
+    done
     cat <<EOF
 ssh_pwauth: true
 disable_root: true
@@ -192,9 +224,11 @@ EOF
   make_seed "$dir/seed.iso" "$dir/user-data" "$dir/meta-data"
 }
 
-wait_ready() {   # IP
-  local ip=$1 i
-  say "waiting for $ip: SSH, then cloud-init's boot-finished marker"
+wait_ready() {   # IP FINGERPRINT
+  local ip=$1 fp=$2 i
+  say "waiting for $ip: its host key - recorded only if it is RSA $fp - then SSH and cloud-init's boot-finished marker"
+  nist_wait_record_host_key "$ip" "$HOME/.ssh/known_hosts" "$fp" 120 \
+    || die "$ip: no host key of fingerprint $fp recorded (above)"
   # First boot is slow: a login can authenticate and then stall until logind
   # and cloud-init settle, so each probe has its own timeout. boot-finished is
   # world-readable; `cloud-init status` is not, for an unprivileged user.
@@ -260,7 +294,9 @@ cmd_build() {
 
   ensure_lab; ensure_base
   install -d -m 0700 "$dir"; echo "$ip" > "$dir/ip"
-  say "cloud-init seed in $dir"
+  make_host_keys "$dir"
+  local fp; fp=$(ssh-keygen -lf "$dir/ssh_host_rsa_key.pub" | awk '{print $2}')
+  say "cloud-init seed in $dir (host key RSA $fp)"
   write_seed "$name" "$dir" "$data_gb" ${users[@]+"${users[@]}"}
 
   say "disks, in pool $POOL"
@@ -303,12 +339,14 @@ cmd_build() {
     ${extra[@]+"${extra[@]}"} \
     --graphics none --console pty,target_type=serial
 
-  nist_forget_host "$ip" "$HOME/.ssh/known_hosts"
-  wait_ready "$ip"
-
+  # Registered with its fingerprint first: adding it forgets any key recorded
+  # for the address (a guest gone, its address handed out again), and the
+  # wait records this guest's, checked against the fingerprint.
   say "inventory"
   (cd "$ROOT" && ./tools/inventory.py add "$name" --ip "$ip" --user byoadmin \
-                   --role "$role" --connection byo --key "$KEY")
+                   --role "$role" --connection byo --key "$KEY" --host-key "$fp")
+  wait_ready "$ip" "$fp"
+
   if [[ -n "${NIST_PKI_DIR:-}" ]]; then
     say "TLS certificate in $NIST_PKI_DIR"
     (cd "$ROOT" && ./tools/lab-pki.sh -d "$NIST_PKI_DIR" "$name=$ip")
@@ -339,11 +377,10 @@ echo "secure boot   $( [ "$sb" = 1 ] && echo enabled || echo "disabled/unknown")
 echo "fips          $(cat /proc/sys/crypto/fips_enabled 2>/dev/null)"
 EOF
   # Through lib/ssh-env.sh, as every tool that runs ansible: it records the
-  # guest's host key first. `inventory add` forgets the key recorded for the
-  # address (DEFECTS 7.40) - the one the build's own wait had just recorded -
-  # and ansible, checking host keys strictly, then refused the new guest:
-  # seen on a workstation new to the BYO lab, 2026-11-17 (not yet proven).
-  (cd "$ROOT" && . lib/ssh-env.sh && nist_seed_known_hosts >/dev/null 2>&1
+  # guest's host key first if none is (DEFECTS 7.50), and only the one of the
+  # fingerprint the inventory holds; why it would not is said, not hidden
+  # (7.56).
+  (cd "$ROOT" && . lib/ssh-env.sh && nist_seed_known_hosts >/dev/null
    ansible "$name" -b -m ansible.builtin.script -a "$probe" -o 2>/dev/null) \
     | python3 -c 'import json,re,sys
 for l in sys.stdin:
@@ -381,8 +418,10 @@ cmd_destroy() {
     "<host mac='$mac' name='$name' ip='$ip'/>" --live --config >/dev/null 2>&1 || true
   (cd "$ROOT" && ./tools/inventory.py remove "$name") 2>/dev/null || true
   [[ -n "$ip" ]] && nist_forget_host "$ip" "$HOME/.ssh/known_hosts"
-  # The seed and the per-guest passwords stay in $LAB/$name, so a rebuild
-  # reuses the same passwords. Remove that directory by hand to forget them.
+  [[ -d "$LAB/$name" ]] && rm -f "$LAB/$name"/ssh_host_*_key "$LAB/$name"/ssh_host_*_key.pub
+  # Its host keys go with it (a rebuild makes new ones). The seed and the
+  # per-guest passwords stay in $LAB/$name, so a rebuild reuses the same
+  # passwords. Remove that directory by hand to forget them.
   if [[ -d "$LAB/$name" ]]; then say "gone (kept $LAB/$name)"; else say "gone"; fi
 }
 

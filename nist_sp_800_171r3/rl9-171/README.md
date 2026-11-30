@@ -221,7 +221,10 @@ with sudo, and put its secrets in the inventory's vault - asked for without
 echo, encrypted with ansible-vault, never exported or typed on a command line:
 
 ```bash
-./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo --key ~/.ssh/id_rsa
+# at the host's console, not over the network: its RSA host key's fingerprint
+ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
+./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo --key ~/.ssh/id_rsa \
+    --host-key SHA256:...    # that fingerprint
 ./nist vault                 # admin password, GRUB password, LUKS passphrase
 ./nist apply --check --diff        # dry run; completes on a host never applied
 ./nist apply && ./nist verify        # each asks for the vault password once
@@ -398,10 +401,19 @@ an unverified host (`Password authentication is disabled to avoid
 man-in-the-middle attacks`), so `host_key_checking = False` would break
 authentication rather than relax it. `known_hosts` is seeded before connecting.
 
-**The host key changes when you first apply.** 03.13.10 removes the weak
-DSA/ECDSA host keys, so a host trusted before the run presents a different key
-afterwards. `apply.sh` re-records it after a successful run; `verify.sh` never
-does, so an *unexpected* key change is still an error.
+**A host's key is the one whose fingerprint you gave.** `inventory add`
+takes `--host-key`, the fingerprint of the host's RSA host key, read at its
+console - `ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub` - where no network
+can forge it; a host installed from this project's kickstart or ISO shows it
+at the console's login prompt. The tools record a key only when its
+fingerprint is that one, and connect to nothing whose key they could not
+check: they used to take whatever answered at the address first, so the
+first apply could hand the admin password, then the LUKS passphrase and the
+GRUB password, to whatever answered there (DEFECTS 7.56). RSA, because it is
+the one host key the role keeps: 03.05.04 removes the DSA, ECDSA and ed25519
+keys, which the FIPS policy cannot load. So the key recorded before the
+first apply is still the host's after it, and an unexpected key change is
+an error for `apply` and `verify` alike.
 
 **Idle SSH sessions are closed at 15 minutes** (03.01.11, the
 `session_timeout_seconds` ODP), whether or not they sit at a prompt. A

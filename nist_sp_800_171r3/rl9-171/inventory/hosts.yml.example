@@ -42,6 +42,10 @@ cui_hosts:
       ansible_user: admin
       ansible_become: true
       ansible_become_method: sudo
+      # Its RSA host key's fingerprint, read at its console (ssh-keygen -lf
+      # /etc/ssh/ssh_host_rsa_key.pub): the only key the tools record for it
+      # (DEFECTS 7.56). `./nist inventory add --host-key` writes it.
+      nist_host_key_fingerprint: "SHA256:replace-with-the-one-its-console-shows"
 
     # --- A host that is already hardened -----------------------------------
     # Once 03.05.03 is applied, sshd requires `publickey,password` and one
@@ -66,11 +70,15 @@ cui_hosts:
 #   * Host key checking stays on (see ansible.cfg). OpenSSH will not send a
 #     password to an unverified host, so disabling it would break
 #     authentication rather than relax it. lib/ssh-env.sh seeds known_hosts
-#     before connecting.
+#     before connecting - with the key whose fingerprint the host carries as
+#     nist_host_key_fingerprint, and no other (DEFECTS 7.56). Add hosts with
+#     ./nist inventory add ... --host-key SHA256:..., the fingerprint read at
+#     the host's console: ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub.
 #
-#   * Applying 03.13.10 removes the weak DSA/ECDSA host keys, so the host
-#     presents a different key afterwards. apply.sh re-records it on success;
-#     verify.sh never does, so an unexpected key change is still an error.
+#   * The role removes every host key but RSA (03.05.04: the FIPS policy
+#     cannot load ed25519; ECDSA and DSA go too), so the fingerprint is the
+#     RSA key's, and that key is still the host's after the first apply.
+#     Nothing re-records a key after a run: an unexpected change is an error.
 #
 #   * Controls that cannot be retrofitted — a separate /var/log/audit
 #     filesystem, FIPS from first boot — will be reported as deviations by
