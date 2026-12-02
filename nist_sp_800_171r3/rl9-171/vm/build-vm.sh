@@ -40,7 +40,7 @@ cd "$ROOT"
 # The lab's network and pool, and on a shared hypervisor the prefix its
 # guests carry (sc-rl9-cui-01): lib/lab-env.sh.
 . "$ROOT/lib/lab-env.sh"
-. "$ROOT/lib/known-hosts.sh"          # nist_keyscan, nist_forget_host
+. "$ROOT/lib/known-hosts.sh"          # nist_wait_record_host_key, nist_forget_host
 
 VM_NAME=""
 VM_ROLE="cui"
@@ -291,23 +291,35 @@ done
 [[ -n "$IP" ]] || die "could not determine the guest IP (./nist lab-console $VM_NAME)"
 log "guest is at $IP"
 
+# Its host key's fingerprint, read as an operator reads it: at the console's
+# login prompt, which the kickstart makes show it (DEFECTS 7.56), in the
+# console this build records. The network gives no key that is not this one.
+log "reading its host key's fingerprint at the console's login prompt"
+FP=""
+for _ in $(seq 1 120); do
+  FP=$(nist_console_fingerprint "$CONSOLE")
+  [[ -n "$FP" ]] && break
+  sleep 5
+done
+[[ -n "$FP" ]] || die "the console showed no host key fingerprint in 10 minutes ($CONSOLE; ./nist lab-console $VM_NAME)"
+log "host key (RSA) $FP"
+
 # --- register in the Ansible inventory ---------------------------------------
-"$ROOT/tools/inventory.py" add "$VM_NAME" --ip "$IP" --user "$ADMIN_USER" --role "$VM_ROLE"
+"$ROOT/tools/inventory.py" add "$VM_NAME" --ip "$IP" --user "$ADMIN_USER" --role "$VM_ROLE" --host-key "$FP"
 log "inventory now:"
 "$ROOT/tools/inventory.py" show
 
 # A freshly installed guest has a new host key. DHCP hands addresses out
 # again, so an entry recorded for this address belongs to a guest that no
-# longer exists: forget it, then record this guest's key once its sshd
-# answers (DEFECTS 7.24).
+# longer exists: forget it, then record this guest's key - the one of the
+# fingerprint above - once its sshd answers (DEFECTS 7.24).
 touch "$SECRETS/known_hosts"; chmod 600 "$SECRETS/known_hosts"
 nist_forget_host "$IP" "$SECRETS/known_hosts"
 log "waiting for SSH"
+nist_wait_record_host_key "$IP" "$SECRETS/known_hosts" "$FP" 60 \
+  || { kill "$rec" 2>/dev/null; die "$IP: no host key of fingerprint $FP recorded (above)"; }
 ssh_up=0
 for _ in $(seq 1 60); do
-  if ! ssh-keygen -F "$IP" -f "$SECRETS/known_hosts" >/dev/null 2>&1; then
-    nist_keyscan "$IP" "$SECRETS/known_hosts"
-  fi
   if ssh -i "$SECRETS/id_rsa" -o StrictHostKeyChecking=yes \
          -o UserKnownHostsFile="$SECRETS/known_hosts" -o ConnectTimeout=5 \
          -o BatchMode=yes "$ADMIN_USER@$IP" true 2>/dev/null; then

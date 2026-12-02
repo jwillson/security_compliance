@@ -7,11 +7,22 @@ the one piece of cross-host wiring the overlay needs: a CUI node forwards its
 audit records to the log collector (03.03.05c), which it cannot know the
 address of until the collector exists.
 
-    ./nist inventory add rl9-cui-01 --ip 10.0.0.10 --role cui
-    ./nist inventory add rl9-log-01 --ip 10.0.0.11 --role log
+    ./nist inventory add rl9-cui-01 --ip 10.0.0.10 --role cui --host-key SHA256:...
+    ./nist inventory add rl9-log-01 --ip 10.0.0.11 --role log --host-key SHA256:...
     ./nist inventory add byo-rl9-02 --ip 192.168.171.142 --user byoadmin \
-        --connection byo
+        --connection byo --host-key SHA256:...
     ./nist inventory remove rl9-cui-01
+
+--host-key is the fingerprint of the host's RSA host key, read where no
+network can forge it - at its console:
+
+    ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
+
+The tools record a host's key only when its fingerprint is this one, and
+connect to nothing whose key they could not check (lib/known-hosts.sh,
+DEFECTS 7.56). RSA, because it is the one host key the role keeps (03.05.04);
+a host installed from this project's kickstart shows its fingerprint at the
+console's login prompt.
     ./nist inventory check rl9-cui-01     could it be added? (exit 1 if not)
     ./nist inventory show
 
@@ -37,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -221,13 +233,20 @@ def agent_key() -> None:
         sys.exit(f"error: the SSH agent holds no key it can use: {FIPS_KEY_HINT}")
 
 
+FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")   # as lib/known-hosts.sh checks it
+
+HOST_KEY_HINT = ("the fingerprint of the host's RSA host key, read at its console - where no "
+                 "network can forge it: ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub "
+                 "(a host installed from this project's kickstart shows it at the login prompt)")
+
+
 def forget_host_key(ip: str, connection: str) -> None:
     """Adding a host is the moment its key is trusted: an older key recorded
     for the address - a machine reinstalled, or a lab address handed out
-    again - is forgotten, and the next connection records the current one
-    (lib/ssh-env.sh). Kept, it made StrictHostKeyChecking refuse the host
-    with "REMOTE HOST IDENTIFICATION HAS CHANGED", and the operator had to
-    run ssh-keygen -R by hand."""
+    again - is forgotten, and the next connection records the key whose
+    fingerprint --host-key gave, and no other (lib/ssh-env.sh). Kept, it made
+    StrictHostKeyChecking refuse the host with "REMOTE HOST IDENTIFICATION
+    HAS CHANGED", and the operator had to run ssh-keygen -R by hand."""
     import subprocess
     kh = ROOT / ".secrets" / "known_hosts" if connection == "lab" else Path.home() / ".ssh" / "known_hosts"
     if not kh.exists():
@@ -235,7 +254,7 @@ def forget_host_key(ip: str, connection: str) -> None:
     if subprocess.run(["ssh-keygen", "-F", ip, "-f", str(kh)], capture_output=True).returncode == 0:
         subprocess.run(["ssh-keygen", "-R", ip, "-f", str(kh)], capture_output=True)
         Path(str(kh) + ".old").unlink(missing_ok=True)   # ssh-keygen's copy, the old key in it
-        print(f"forgot the host key recorded for {ip} in {kh}; the next connection records its current one")
+        print(f"forgot the host key recorded for {ip} in {kh}; the next connection records the one --host-key names")
     # And the comment lines ssh-keyscan left for the address, which ssh-keygen
     # -R keeps (lib/known-hosts.sh; DEFECTS 7.53).
     lines = kh.read_text().splitlines(keepends=True)
@@ -245,6 +264,11 @@ def forget_host_key(ip: str, connection: str) -> None:
 
 
 def cmd_add(args) -> int:
+    if not args.host_key:
+        sys.exit(f"error: --host-key is required: {HOST_KEY_HINT}")
+    if not FINGERPRINT.fullmatch(args.host_key):
+        sys.exit(f"error: --host-key {args.host_key} is not a fingerprint (SHA256: and 43 more "
+                 f"characters): {HOST_KEY_HINT}")
     data = load()
     host = dict(CONNECTIONS[args.connection])
     if args.connection == "byo":
@@ -255,6 +279,7 @@ def cmd_add(args) -> int:
             host["ansible_ssh_private_key_file"] = args.key
     host["ansible_host"] = args.ip
     host["ansible_user"] = args.user
+    host["nist_host_key_fingerprint"] = args.host_key
 
     msg = conflict(data, args.name, args.connection)
     if msg:
@@ -269,7 +294,8 @@ def cmd_add(args) -> int:
     rewire(data)
     save(data)
     forget_host_key(args.ip, args.connection)
-    print(f"{args.name} ({args.role}) -> {INVENTORY.relative_to(ROOT)}")
+    where = INVENTORY.relative_to(ROOT) if INVENTORY.is_relative_to(ROOT) else INVENTORY
+    print(f"{args.name} ({args.role}) -> {where}")
     return 0
 
 
@@ -326,6 +352,7 @@ def main() -> int:
     a.add_argument("--key", default="~/.ssh/id_rsa",
                    help="private key for --connection byo: a file under ~/.ssh, or "
                         "'agent' for one the host's SSH agent holds")
+    a.add_argument("--host-key", metavar="SHA256:...", help=f"required: {HOST_KEY_HINT}")
     a.set_defaults(fn=cmd_add)
 
     c = sub.add_parser("check", help="exit 1 if the host could not be added "

@@ -158,6 +158,44 @@ chmod 0644 /etc/nist-800-171/build-info
 # Serial console for unattended build monitoring.
 systemctl enable serial-getty@ttyS0.service
 
+# 03.05.02 The SSH host key's fingerprint at the console's login prompt, so
+# whoever registers this machine (./nist inventory add --host-key) reads it
+# where no network can forge it, and the lab's builders read it from the
+# console they record (DEFECTS 7.56). RSA: the one host key the role keeps
+# (03.05.04). Written at every boot, after sshd-keygen has made the key and
+# before any getty prints the prompt; the digest is taken here rather than by
+# ssh-keygen, which SELinux confines to its own domain.
+cat > /usr/libexec/nist-host-key-issue <<'SCRIPT'
+#!/bin/bash
+# Installed by the kickstart (rl9-cui.ks). Shows the RSA host key's
+# fingerprint, as ssh-keygen -lf prints it, at the console's login prompt.
+set -euo pipefail
+pub=/etc/ssh/ssh_host_rsa_key.pub out=/etc/issue.d/50-nist-host-key.issue
+mkdir -p /etc/issue.d
+if [ -s "$pub" ]; then
+  fp=$(awk '{print $2}' "$pub" | base64 -d | openssl dgst -sha256 -binary | base64 | tr -d '=')
+  printf 'SSH host key (RSA): SHA256:%s\n\n' "$fp" > "$out"
+else
+  rm -f "$out"
+fi
+SCRIPT
+chmod 0755 /usr/libexec/nist-host-key-issue
+cat > /etc/systemd/system/nist-host-key-issue.service <<'UNIT'
+[Unit]
+Description=Show the SSH host key's fingerprint at the console login prompt
+Wants=sshd-keygen.target getty-pre.target
+After=sshd-keygen.target
+Before=getty-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nist-host-key-issue
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable nist-host-key-issue.service
+
 %end
 
 reboot --eject

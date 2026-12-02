@@ -138,7 +138,8 @@ provides is skipped in check mode only while that prerequisite is outstanding
 (the idiom is explained at the top of `roles/nist_800_171/tasks/main.yml`).
 
 ```bash
-./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo
+./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo \
+    --host-key SHA256:...    # at its console: ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
 ./nist vault                                     # its secrets, encrypted
 ./nist apply --check --diff && ./nist apply && ./nist verify
 ```

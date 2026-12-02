@@ -48,13 +48,15 @@ if ! virsh -c "$NIST_LIBVIRT_URI" dominfo "ptest-$distro" >/dev/null 2>&1; then
 fi
 ip=$(./vm/portability-host.sh address "$distro")
 [[ -n "$ip" ]] || { bad "no address for ptest-$distro"; finish; }
-R() { ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
-        -o ServerAliveInterval=60 "ptest@$ip" "$@" </dev/null; }
+# The host key the build recorded, checked against the one it made; nothing
+# else is taken (DEFECTS 7.56: this was StrictHostKeyChecking=no).
+SSH=(ssh -i "$KEY" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(./vm/portability-host.sh known-hosts "$distro")"
+     -o LogLevel=ERROR -o ServerAliveInterval=60 "ptest@$ip")
+R() { "${SSH[@]}" "$@" </dev/null; }
 release=$(R 'cat /etc/os-release | sed -n "s/^PRETTY_NAME=//p"' | tr -d '"')
 say "$release at $ip; copying the repository at $commit"
 git -C "$(git rev-parse --show-toplevel)" archive --format=tar HEAD \
-  | ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "ptest@$ip" \
-      'rm -rf ~/sc && mkdir ~/sc && tar -x -C ~/sc' || { bad "the copy failed"; finish; }
+  | "${SSH[@]}" 'rm -rf ~/sc && mkdir ~/sc && tar -x -C ~/sc' || { bad "the copy failed"; finish; }
 D='cd ~/sc/nist_sp_800_171r3/rl9-171'
 
 say "podman, then the host check, and what it says to do"

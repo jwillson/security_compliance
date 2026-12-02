@@ -12,7 +12,12 @@
 # OpenSSH refuses to send a password to a host whose key it has not verified
 # ("Password authentication is disabled to avoid man-in-the-middle attacks"),
 # so known_hosts must be populated first. That is a protection, not an
-# obstacle - it stops the knowledge factor leaking to an impostor.
+# obstacle - it stops the knowledge factor leaking to an impostor - but only
+# if what populates it checks the key: a key taken from whatever answered
+# first is trusted all the same (DEFECTS 7.56). So the key is recorded only
+# when its fingerprint is the one the inventory holds for the host
+# (tools/inventory.py add --host-key, read at the host's console), and a host
+# with neither a recorded key nor a fingerprint is not connected to at all.
 #
 # Both follow the inventory selected by NIST_INVENTORY (lib/inventory-env.sh),
 # not the existence of .secrets/. They used to: once .secrets/ existed, every
@@ -22,7 +27,7 @@
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT_DIR/lib/inventory-env.sh" || return 1 2>/dev/null || exit 1
-. "$ROOT_DIR/lib/known-hosts.sh"      # nist_keyscan, nist_forget_host
+. "$ROOT_DIR/lib/known-hosts.sh"      # nist_record_host_key, nist_forget_host
 
 # A direct ssh (tools/lab-ssh.sh) has no ansible to answer for it: this writes
 # the password ansible_password gives HOST into a 0600 file in the
@@ -41,9 +46,12 @@ nist_askpass_for() {
   echo "$f"
 }
 
-# "address<TAB>known_hosts file" for every cui_hosts member: the file its own
-# connection names (UserKnownHostsFile in ansible_ssh_common_args - the lab's
-# .secrets/known_hosts), else the operator's ~/.ssh/known_hosts.
+# "name<TAB>address<TAB>known_hosts file<TAB>fingerprint" for every cui_hosts
+# member: the file its own connection names (UserKnownHostsFile in
+# ansible_ssh_common_args - the lab's .secrets/known_hosts), else the
+# operator's ~/.ssh/known_hosts; the fingerprint is nist_host_key_fingerprint,
+# which tools/inventory.py add --host-key wrote (empty for a host added
+# before it, DEFECTS 7.56).
 nist_host_known_hosts() {
   ansible-inventory --list 2>/dev/null | ROOT_DIR="$ROOT_DIR" python3 -c '
 import json, os, re, sys
@@ -60,38 +68,34 @@ for h in d.get("cui_hosts", {}).get("hosts", []):
     m = re.search(r"UserKnownHostsFile=(\S+)", args)
     f = m.group(1) if m else os.path.expanduser("~/.ssh/known_hosts")
     addr = v.get("ansible_host", h)
-    print(f"{addr}\t{f}")
+    fp = v.get("nist_host_key_fingerprint", "")
+    print(f"{h}\t{addr}\t{f}\t{fp}")
 '
 
 }
 
-# Record the host key of every inventory host that is not already known.
+# Record the host key of every inventory host that has none recorded yet: the
+# RSA key whose fingerprint the inventory holds, and nothing else. A host with
+# neither is not connected to - said here, refused by ssh (StrictHostKeyChecking
+# =yes, ansible.cfg) - and the others go on. A key already recorded is left
+# alone: a changed key stays an error, never silently re-accepted. Nothing is
+# recorded again after apply: the role keeps the RSA key (03.05.04), so the
+# key recorded before it is the host's after it.
 nist_seed_known_hosts() {
-  local h kh
-  while IFS=$'\t' read -r h kh; do
+  local n h kh fp rc
+  while IFS=$'\t' read -r n h kh fp; do
     [ -n "$h" ] || continue
     mkdir -p "$(dirname "$kh")"; touch "$kh"; chmod 600 "$kh"
-    # Already trusted? Leave it alone - a changed key should raise an error,
-    # not be silently re-accepted.
-    ssh-keygen -F "$h" -f "$kh" >/dev/null 2>&1 && continue
-    nist_keyscan "$h" "$kh"
+    if ssh-keygen -F "$h" -f "$kh" >/dev/null 2>&1; then
+      [ -n "$fp" ] || echo "note: $n ($h): its host key in $kh was recorded unchecked, before the inventory held fingerprints (DEFECTS 7.56). Read the RSA key's at its console - ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub - and add $n again with --host-key." >&2
+      continue
+    fi
+    if [ -z "$fp" ]; then
+      echo "error: $n ($h): no host key is recorded in $kh, and the inventory holds no fingerprint to check one against, so nothing connects to it. Read the RSA key's at its console - ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub - and add $n again with --host-key." >&2
+      continue
+    fi
+    rc=0; nist_record_host_key "$h" "$kh" "$fp" || rc=$?
+    [ "$rc" -ne 2 ] || echo "error: $n ($h) gave no SSH host key: is it up?" >&2
   done < <(nist_host_known_hosts)
-}
-
-# Re-record host keys after the role has deliberately rotated them.
-#
-# 03.13.10 removes the weak DSA and ECDSA host keys, so a host trusted before
-# apply presents a different key afterwards and strict checking rejects it.
-# That rejection is correct; this function exists so the *known* cause is
-# handled explicitly rather than by disabling host key checking everywhere.
-# It is called only after a successful apply - never before one, and never by
-# verify.sh, where an unexpected key change must still be an error.
-nist_refresh_known_hosts() {
-  local h kh
-  while IFS=$'\t' read -r h kh; do
-    [ -n "$h" ] && [ -f "$kh" ] || continue
-    nist_forget_host "$h" "$kh"
-    nist_keyscan "$h" "$kh"
-    chmod 600 "$kh"
-  done < <(nist_host_known_hosts)
+  return 0
 }

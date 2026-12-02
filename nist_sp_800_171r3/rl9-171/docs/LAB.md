@@ -51,7 +51,19 @@ ever started (DEFECTS 7.54).
 over an RSA key (the FIPS policy refuses ed25519), and three wrong passwords
 lock the account (03.01.08). A plain `ssh` therefore fails, by design.
 `tools/lab-ssh.sh` reads the address, user, key and `known_hosts` file from
-the inventory and supplies the second factor, so nothing is typed.
+the inventory and supplies the second factor, so nothing is typed. A host key
+it does not have yet it records only if its fingerprint is the inventory's
+(DEFECTS 7.56).
+
+**Host keys.** Every lab host is added with its RSA host key's fingerprint,
+and only the key of that fingerprint is ever recorded for it (DEFECTS 7.56),
+as for a host an operator brings. A kickstart guest shows it at its console's
+login prompt, `SSH host key (RSA): SHA256:...`, and `vm/build-vm.sh` reads it
+from the console it records; a BYO guest's host keys are made by
+`vm/byo-guest.sh` for each build and handed to cloud-init, so its fingerprint
+is known before it boots; the bare-metal rehearsal reads its guest's at the
+console, as an operator would; the portability test host's keys are made like
+a BYO guest's, and every connection to it checks them.
 `tools/lab-console.sh` attaches the serial console, for when SSH cannot be
 used - a firewall or sshd mistake, a locked account, a boot waiting for the
 LUKS passphrase - and first prints which account and password file to use.
@@ -133,7 +145,8 @@ a teardown keeps what a rebuild needs there: the clone with its ISO, the
 control-plane image in podman's store, and the BYO lab's directory
 (`~/.local/share/nist-byo-lab`). A BYO guest's host key is recorded in that
 user's `~/.ssh/known_hosts` and forgotten when the guest is destroyed
-(DEFECTS 7.53).
+(DEFECTS 7.53); its host keys, kept in its directory there while it exists,
+go with it (7.56).
 
 What the lab needs of the host is what *On any host* lists, and its
 operator's agreement to the subnet. It restarts no daemon, uses no `sudo`,
@@ -217,10 +230,12 @@ source ~/.local/share/nist-byo-lab/env.sh     # NIST_PKI_DIR, become password, a
 ./nist byo-guest destroy byo-rl9-02
 ```
 
-A build writes the cloud-init seed, creates the disks, pins the address in
-`nist-lab`'s DHCP (the MAC is derived from the address, so a rebuild keeps
-it), defines the domain, waits for first boot, adds the host to
-`inventory/hosts.yml` with `tools/inventory.py add --connection byo`, mints
+A build makes the guest's SSH host keys and writes them into the cloud-init
+seed, creates the disks, pins the address in `nist-lab`'s DHCP (the MAC is
+derived from the address, so a rebuild keeps it), defines the domain, adds
+the host to `inventory/hosts.yml` with `tools/inventory.py add --connection
+byo --host-key` and its RSA key's fingerprint, waits for first boot -
+recording the guest's key only once it is that one (DEFECTS 7.56) - and mints
 its TLS certificate into `$NIST_PKI_DIR`. There are no snapshots: a clean
 guest is a rebuilt one (DEFECTS 7.36).
 
@@ -237,13 +252,25 @@ Operator-side state lives outside the repository, in
 | `grub_password`, `luks_passphrase` | What the role is given for 03.10.07 and 03.08.09. |
 | `vault_password` | Unlocks `inventory/hosts.vault.yml`, where the tools read the three secrets above from (TASKS C3). |
 | `pki/` | The lab CA and one certificate per host (`tools/lab-pki.sh`). |
-| `NAME/` | One guest's cloud-init seed, its address, and each `--user` account's password. |
+| `NAME/` | One guest's cloud-init seed, its address, each `--user` account's password, and its SSH host keys, made for each build and removed with the guest (DEFECTS 7.56). |
 
 `vm/byo-lab-init.sh` creates all of it on a new workstation - random
 secrets, the vault, `env.sh` - and only what is missing, so it is safe on a
 lab in use (DEFECTS 7.16). It removes what earlier versions made and the
 container retired: the venv, the collections, `tools.sh` and the askpass
 scripts (TASKS C4).
+
+The guests take the operator's own RSA key, `$NIST_BYO_KEY` (default
+`~/.ssh/id_rsa`); `vm/byo-lab-init.sh` makes none, and `env.sh` does not
+name one. On a host where you have none in `~/.ssh` and it is not yours to
+add to, make one in the lab directory and name it on every BYO command,
+`./nist from-scratch` among them - without it a rebuild stops at its BYO
+release run, "no public key at ~/.ssh/id_rsa.pub":
+
+```bash
+./nist ssh-keygen -t rsa -b 3072 -f ~/.local/share/nist-byo-lab/id_rsa
+NIST_BYO_KEY=~/.local/share/nist-byo-lab/id_rsa ./nist from-scratch --yes
+```
 
 ### Host problems the scripts handle
 
@@ -321,7 +348,8 @@ Each of these stopped a build once. The fix is in the script, not in a note.
   just the inventory helper: once 03.05.03 is applied every connection needs
   the second factor, which for the kickstart lab only `ssh-env.sh` supplies,
   and a newly built host's key must be seeded into `.secrets/known_hosts`
-  first. `harden-cycle.sh` and `probe.sh` do.
+  first - the key of the fingerprint the inventory holds, and no other
+  (DEFECTS 7.56). `harden-cycle.sh` and `probe.sh` do.
 - **A silent firmware delay.** Without a boot order the firmware tried other
   devices first and the kernel started ~10 minutes after the domain did.
   `byo-guest.sh` puts `hd` first; a slow boot is read with

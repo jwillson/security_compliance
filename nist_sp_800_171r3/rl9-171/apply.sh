@@ -26,7 +26,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 . lib/inventory-env.sh || exit 1
 [[ -f "$NIST_INVENTORY" ]] || {
   echo "error: no inventory at $NIST_INVENTORY." >&2
-  echo "  existing host:  ./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo --key agent|~/.ssh/KEY" >&2
+  echo "  existing host:  ./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo --key agent|~/.ssh/KEY \\" >&2
+  echo "                    --host-key SHA256:...   (at its console: ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub)" >&2
   echo "                  ./nist vault    (its passwords, encrypted)" >&2
   if [[ -f inventory/kickstart.yml ]]; then
     echo "  the kickstart lab is in inventory/kickstart.yml: ./nist make apply / ./nist make verify" >&2
@@ -57,10 +58,8 @@ if (( reboot && rc == 0 )); then
   fi
 fi
 
-# The role removes the weak DSA/ECDSA host keys (03.13.10), so a host trusted
-# before the run presents a different key afterwards. Re-record it here, where
-# the cause is known, rather than relaxing host key checking generally.
-if [[ $rc -eq 0 ]]; then
-  nist_refresh_known_hosts
-fi
+# Nothing is recorded again here. The role removes every host key but RSA
+# (03.05.04), and RSA is the key recorded before the run (lib/known-hosts.sh),
+# so the host is the same one afterwards. This used to forget the host's key
+# after every run and take whatever answered next, unchecked (DEFECTS 7.56).
 exit $rc

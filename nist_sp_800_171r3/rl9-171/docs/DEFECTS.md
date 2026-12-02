@@ -2489,3 +2489,112 @@ public when it had not.*
       MISMATCH where it had said ok; `fix`; `check` "ok for now"; then the
       two TPM guests of 7.54. Not run: the second `fix`, after the
       laptop's next boot (TASKS S4), and a host with modular daemons.
+- [x] **7.56 The tools trusted whatever answered at a host's address
+      first.** Found 2026-11-30, checking this repository for the fault
+      another lab's review had found in its own scripts. `lib/ssh-env.sh`
+      seeded `known_hosts` with an unchecked `ssh-keyscan` the first time a
+      tool met an address - apply, verify, the probes, the release run - and
+      `./nist inventory add` forgot the recorded key, so adding a host again
+      reset its trust; after every successful apply `apply.sh` forgot the
+      key and scanned again. `vm/byo-guest.sh` and
+      `tools/rehearse-baremetal.sh` connected with
+      `StrictHostKeyChecking=accept-new`, `vm/build-vm.sh` and
+      `tools/lab-ssh.sh` scanned unchecked, and `vm/portability-host.sh` and
+      `tools/portability-run.sh` turned checking off (`=no`, known_hosts
+      `/dev/null`). `StrictHostKeyChecking=yes` held each key to one taken
+      from whatever answered first, and the README's "Host key checking
+      cannot be disabled" was true in letter only. On a host's first run,
+      something answering at its address was sent the admin password - the
+      SSH second factor and sudo's - and the role went on to hand it the
+      LUKS passphrase (`mp.yml`) and the GRUB password (`pe.yml`). 03.05.02
+      asks that a device be authenticated before a connection to it.
+      *Fix* (owner's go-ahead, 2026-11-30): `./nist inventory add` requires
+      `--host-key`, the fingerprint of the host's RSA host key, read at its
+      console, and the inventory keeps it (`nist_host_key_fingerprint`).
+      `lib/known-hosts.sh` records a host's RSA key only when its
+      fingerprint is that one - RSA because it is the one host key the role
+      keeps (03.05.04 removes DSA, ECDSA and ed25519, which FIPS cannot
+      load), so the key recorded before the first apply is the host's after
+      it and nothing is scanned again - and refuses, saying why, a mismatch
+      (naming the RSA fingerprint the address does offer) or the
+      fingerprint of a key type hardening removes. A host with neither a
+      recorded key nor a fingerprint is not connected to; one recorded
+      before this is noted as never checked. The kickstart installs a unit
+      that shows the fingerprint at the console's login prompt
+      (`/etc/issue.d`), which `vm/build-vm.sh` and the bare-metal rehearsal
+      read from the console they record, as an operator reads it;
+      `vm/byo-guest.sh` and `vm/portability-host.sh` make the guest's host
+      keys and hand them to cloud-init, so its fingerprint is known before
+      it boots. `tests/test_known_hosts.py`: the matching RSA key recorded
+      and nothing else; a mismatch, a removed key type and a malformed
+      fingerprint refused, the last before anything is asked; a silent host
+      waited for, a refusal ending the wait; the console read; the
+      kickstart's digest equal to ssh-keygen's; `inventory add` keeping the
+      fingerprint and refusing to go without one; the seed, in the
+      container; and a guard that no script turns host-key checking off
+      again. 146 tests, and on Python 3.9 outside the container (the seed's
+      three skipped there: they need ansible).
+      *Proven* fresh on the owner's server, in the lab namespace
+      (2026-11-30), by `./nist from-scratch` at `e6eb4c3`. Each kickstart
+      guest's fingerprint was read from the console its build records; the
+      inventory held both, and `.secrets/known_hosts` one key for each, the
+      RSA key of that fingerprint. The first apply, the reboot and the
+      second apply reached both with nothing scanned again after the role
+      had removed their other host keys, failed=0 each, and `./nist verify`
+      ran 354 checks on each, 0 failed. The BYO release run - its operator
+      key named by `NIST_BYO_KEY` (LAB.md, *The lab directory*) - rebuilt
+      the three guests, each recorded at its first answer, and passed:
+      every host cycled, settled at changed=0 and failed only where
+      expected; `~/.ssh/known_hosts` then held one key for each address,
+      the RSA key of the inventory's fingerprint. The bare-metal rehearsal
+      at `c847d91`, once 7.58 let its guest install: the fingerprint read
+      at the console's login prompt, the key of that fingerprint recorded,
+      SSH with checking on, apply failed=0, the reboot stopped for the LUKS
+      passphrase, and `./verify.sh` 354 checks, 0 failed. On the laptop,
+      the portability host (7.57): the three keys it served were the three
+      made for it, its `known_hosts` held the RSA one alone, ssh with
+      checking on reached it, and the same ssh with another key in that
+      file was refused, "REMOTE HOST IDENTIFICATION HAS CHANGED". Not run:
+      `tools/portability-run.sh` through, and the Fedora host.
+- [x] **7.57 The portability host no longer booted.** Proving 7.56 on the
+      laptop (2026-11-30), `vm/portability-host.sh build rocky9` stopped at
+      "has no address after 5 minutes". The guest - booted by BIOS, as the
+      script had it since 2026-10-05 - never reached its kernel: in fifteen
+      minutes, a reset among them, its CPU went between real mode at the
+      BIOS's segment and 32-bit flat mode with paging off, GRUB reading the
+      disk through the BIOS; 1.48 GB read, under 1 MB written, nothing on
+      the serial console and no packet sent. The cloud image is Rocky's
+      `latest`, 9.9 since 2026-11-12; the host was last proven with an
+      earlier one. *Fix:* the host boots by UEFI, with no TPM (none is
+      needed, and one invites 7.42's firmware hang). *Proven* on the laptop:
+      the same image, downloaded again, ready within the build's
+      five-minute wait. Not determined: why the BIOS path stalls - the
+      image's GRUB, or this host's qemu - and the Fedora host, not built.
+- [x] **7.58 The bare-metal rehearsal passed an install that never ran.**
+      Its first run on the owner's server, proving 7.56 (2026-11-30): the
+      guest's firmware printed nothing past its screen setup, one CPU busy
+      throughout, and its qemu segfaulted 69 s in (the host's kernel log;
+      qemu 1:10.2.1+ds-1ubuntu3.3, as in 7.42). That is 7.42's hang and
+      crash, here with no TPM: the rehearsal's install medium is a plain
+      SATA CD-ROM, standing in for a BMC's virtual media, which build-vm
+      left for virtio-scsi in 7.42, and the server's 0 of 6 without a TPM
+      were all on virtio-scsi. virt-install took the stop for the end of
+      the install and restarted the guest, which found nothing to boot,
+      and `tools/rehearse-baremetal.sh` passed "installed itself from the
+      ISO (virt-install rc 0)", then failed every later step, waiting five
+      minutes first for an address that could not come. 7.42's guards went
+      into build-vm alone: the rehearsal had last run on the laptop on
+      2026-10-08 (7.37), before the hang was first seen. *Fix:* until the
+      installer shows on the console the rehearsal asks libvirt for the
+      guest's block statistics every two seconds, as build-vm does until
+      the boot manager (read-only; the guest sees nothing); a firmware that
+      shows no BdsDxe in two minutes all the same is stopped; the install
+      passes only when anaconda ran, and with nothing installed the address
+      is not waited for. Its cleanup forgets the guest's host key through
+      `nist_forget_host` (7.53), where `ssh-keygen -R` left a `.old` copy
+      of it. *Proven* on the server at `c847d91`: the firmware reached its
+      boot manager at 11 s and the installer started at 103 s, qemu asked
+      49 times; every step passed (35/34/0/28, 354 checks, 0 failed), and
+      nothing of the run was left, `~/.ssh/known_hosts` without its key,
+      its scan comments or a `.old` copy. One boot is not a rate: that this
+      guest would have hung unasked rests on the run before.

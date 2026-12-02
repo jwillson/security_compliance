@@ -34,7 +34,8 @@ done
 . lib/inventory-env.sh || exit 1
 [[ -f "$NIST_INVENTORY" ]] || {
   echo "error: no inventory at $NIST_INVENTORY." >&2
-  echo "  existing host:  ./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo --key agent|~/.ssh/KEY" >&2
+  echo "  existing host:  ./nist inventory add HOST --ip ADDRESS --user ADMIN --connection byo --key agent|~/.ssh/KEY \\" >&2
+  echo "                    --host-key SHA256:...   (at its console: ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub)" >&2
   echo "                  ./nist vault    (its passwords, encrypted)" >&2
   if [[ -f inventory/kickstart.yml ]]; then
     echo "  the kickstart lab is in inventory/kickstart.yml: ./nist make apply / ./nist make verify" >&2
